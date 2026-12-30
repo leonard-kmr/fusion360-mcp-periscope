@@ -28,7 +28,7 @@ from . import logsetup
 from . import marshal as marshal_mod
 from . import ops as ops_mod
 
-__version__ = "1.1.0"
+__version__ = "1.3.0"
 
 _STATE_LOCK = threading.Lock()
 _STATE = None
@@ -128,6 +128,7 @@ def _start_locked(context=None):
         log.error("diagnostics: %s", cfg_mod.diagnose())
 
     import adsk.core  # noqa: PLC0415 - only importable inside Fusion
+    import adsk.drawing  # noqa: PLC0415
     import adsk.fusion  # noqa: PLC0415
 
     app = adsk.core.Application.get()
@@ -143,6 +144,7 @@ def _start_locked(context=None):
         version_info,
         dev_mode=bool(config.get("dev_mode", False)),
         extractor_path=config.get("extractor_path"),
+        adsk_drawing=adsk.drawing,
     )
 
     timeout_s = float(config.get(cfg_mod.K_TIMEOUT, cfg_mod.DEFAULT_REQUEST_TIMEOUT_S))

@@ -20,6 +20,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 
 import pytest
 
@@ -60,6 +61,7 @@ class Harness:
             adsk_fusion=None,
             app=self.app,
             version_info={"addin_version": "test", "fusion_version": self.app.version},
+            extractor_path=os.path.join(ROOT, "extractor"),
         )
         self.marshaller = marshal.Marshaller(
             _FakeAdskCore(), self.app, self.ops.registry(), timeout_s=timeout_s
@@ -228,13 +230,36 @@ def test_unknown_document_is_not_found_not_a_crash(bridge):
     assert "PeriscopeTest v3" in payload["error"]["message"]
 
 
-def test_every_route_answers(bridge):
+def test_every_route_answers(bridge: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Give the body-scoped endpoint a real lookup in this harness too.
+    body = SimpleNamespace(
+        name="Block", entityToken="block", objectType="adsk::fusion::BRepBody",
+        parentComponent=bridge.design.rootComponent, assemblyContext=None,
+        isValid=True, faces=fakefusion.Collection(),
+    )
+    monkeypatch.setattr(
+        bridge.design, "findEntityByToken", lambda token: [body] if token == "block" else [],
+        raising=False,
+    )
     # /measure deliberately has required token arguments; its valid-data path
     # is exercised in the Sprint 2 integration tests.
-    for route in sorted(set(ops.ROUTES) - {"/measure"}):
-        status, payload = fetch(bridge, route, timeout=20)
+    for route in sorted(set(ops.ROUTES) - {"/measure", "/drawing", "/drawing_pdf"}):
+        path = route + "?body_token=block" if route == "/body_topology" else route
+        status, payload = fetch(bridge, path, timeout=20)
         assert status == 200, "{0} returned {1}: {2}".format(route, status, payload)
         assert payload["ok"] is True
+
+
+def test_named_drawing_metadata_and_pdf_round_trip(bridge):
+    status, payload = fetch(bridge, "/drawing?document=SomeDrawing")
+    assert status == 200
+    assert payload["data"]["document"] == "SomeDrawing"
+    assert payload["data"]["pdf_capture"]["supported"] is True
+
+    status, payload = fetch(bridge, "/drawing_pdf?document=SomeDrawing")
+    assert status == 200
+    assert payload["data"]["saved"] is True
+    assert payload["data"]["pdf_base64"]
 
 
 def test_measure_without_required_tokens_is_a_clean_bad_request(bridge):

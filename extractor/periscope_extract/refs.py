@@ -15,6 +15,8 @@ number and a formatted display string. Reporting only one of those has bitten
 every CAD integration ever written.
 """
 
+from typing import Any
+
 from . import safe
 
 # Fusion's documented internal units. Verified against
@@ -23,7 +25,24 @@ INTERNAL_LENGTH_UNIT = "cm"
 INTERNAL_ANGLE_UNIT = "rad"
 
 
-def entity_ref(entity, collector=None, include_token=True):
+def _entity_name(entity: Any, collector: safe.Collector | None) -> str | None:
+    """Faces and edges often have no name property. Preserve failed reads of real names."""
+    try:
+        return safe.truncate(entity.name)
+    except AttributeError as exception:
+        if not hasattr(type(entity), "name"):
+            return None
+        failure = exception
+    except Exception as exception:  # Fusion proxies may be stale.
+        failure = exception
+    if collector is not None:
+        collector.warn(f"{type(entity).__name__}.name", failure)
+    return None
+
+
+def entity_ref(
+    entity: Any, collector: safe.Collector | None = None, include_token: bool = True
+) -> dict[str, Any] | None:
     """A compact, stable reference to any Fusion entity.
 
     Returns None for a null entity so callers can `prune` the key away, which
@@ -34,7 +53,7 @@ def entity_ref(entity, collector=None, include_token=True):
         return None
     ref = {
         "type": safe.short_type(entity),
-        "name": safe.get_str(entity, "name", collector=collector),
+        "name": _entity_name(entity, collector),
     }
     if include_token:
         ref["token"] = safe.get_str(entity, "entityToken", collector=collector)

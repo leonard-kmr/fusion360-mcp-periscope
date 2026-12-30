@@ -6,3 +6,5 @@
 # class (FastMCP -> MCPServer) and moves transport kwargs, so an unpinned
 # install would silently break this server on release day.
 mcp>=1.27,<2
+# Field constraints on the public page arguments use the SDK's Pydantic v2 API.
+pydantic>=2,<3

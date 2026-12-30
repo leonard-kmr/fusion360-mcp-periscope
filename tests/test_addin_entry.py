@@ -39,6 +39,7 @@ def install_fake_adsk(app):
     """Put a minimal `adsk.core` / `adsk.fusion` on sys.modules."""
     adsk = types.ModuleType("adsk")
     core = types.ModuleType("adsk.core")
+    drawing = types.ModuleType("adsk.drawing")
     fusion = types.ModuleType("adsk.fusion")
 
     class Application:
@@ -48,10 +49,17 @@ def install_fake_adsk(app):
 
     core.Application = Application
     core.CustomEventHandler = fakefusion.CustomEventHandler
+    drawing.DrawingDocument = type(
+        "DrawingDocument",
+        (),
+        {"cast": staticmethod(lambda document: document if document.drawing else None)},
+    )
     adsk.core = core
+    adsk.drawing = drawing
     adsk.fusion = fusion
     sys.modules["adsk"] = adsk
     sys.modules["adsk.core"] = core
+    sys.modules["adsk.drawing"] = drawing
     sys.modules["adsk.fusion"] = fusion
     return adsk
 

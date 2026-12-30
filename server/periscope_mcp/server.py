@@ -1,4 +1,4 @@
-"""PERISCOPE MCP server: twelve read-only tools over a live Fusion session.
+"""PERISCOPE MCP server: sixteen read-only tools over a live Fusion session.
 
 Contains all MCP protocol handling and zero Fusion knowledge -- it proxies the
 bridge and shapes errors. The tool descriptions matter as much as the code: they
@@ -18,15 +18,18 @@ import base64
 import json
 import logging
 import sys
+from typing import Annotated, Literal
+from urllib.parse import quote
 
 from mcp.server.fastmcp import FastMCP, Image
 from mcp.server.fastmcp.exceptions import ToolError
-from mcp.types import ToolAnnotations
+from mcp.types import BlobResourceContents, EmbeddedResource, ToolAnnotations
+from pydantic import Field
 
 from .bridge import Bridge
 from .errors import PeriscopeError, BRIDGE_UNREACHABLE
 
-__version__ = "1.1.0"
+__version__ = "1.3.0"
 
 logging.basicConfig(
     level=logging.INFO,
@@ -37,8 +40,8 @@ logging.basicConfig(
 LOG = logging.getLogger("periscope.mcp")
 
 INSTRUCTIONS = """\
-PERISCOPE gives you read-only visibility into the Autodesk Fusion design that is
-open on this machine right now. It cannot modify anything.
+PERISCOPE gives you read-only visibility into Autodesk Fusion Design and Drawing
+documents that are open on this machine right now. It cannot modify anything.
 
 Use it to answer questions about live assembly state and evaluated geometry:
 what is in the browser tree, which components are grounded, what relationships
@@ -49,8 +52,21 @@ Start with fusion_health if anything seems wrong -- it reports whether the local
 bridge/add-in is reachable and whether Fusion's main thread is responsive.
 
 Design-data tools take an optional `document` name for an already-open Design.
-Session information, selection and viewport describe Fusion's active UI and
-never switch or activate documents.
+Drawing tools likewise target an already-open Drawing. Session information,
+selection and viewport describe Fusion's active UI. No tool switches or
+activates documents.
+
+For a Drawing, call get_drawing_info to inspect released metadata and the exact
+API coverage, then capture_drawing to receive all rendered sheets as one PDF.
+Do not claim access to a sheet/view/dimension/annotation tree: Fusion's released
+Drawing API does not expose one.
+
+For multi-body designs start with get_bodies, even when get_assembly_tree
+reports zero occurrences. Use get_body_topology on one body token to find
+faces, circular edges and datums without touching the camera or selection.
+Pass next_offset unchanged until null. A filtered page may be empty before
+the end. Restart after edits. Use the same document throughout. Omit document
+for the active design, especially when two tabs have the same name.
 
 For physical distance or angle questions, prefer `measure` whenever suitable
 entity tokens exist. For total physical extents, prefer precise evaluated bounds
@@ -159,11 +175,11 @@ def fusion_health() -> dict:
 
 @mcp.tool(annotations=READ_ONLY)
 def get_session_info(document: str | None = None) -> dict:
-    """List the open Fusion documents and describe the active design.
+    """List open Fusion documents and describe the active Design or Drawing.
 
     Returns every open document (name, modified/saved state, whether it is a
-    Design), plus the active workspace, the running command if any, the design
-    type (parametric or direct), unit settings, and timeline size.
+    Design or Drawing), plus the active workspace, available camera pose, command and
+    applicable Design type/timeline or Drawing units/PDF capability.
 
     Use this to find out what the user is actually working on before asking more
     specific questions, or to get the exact document name to pass to other tools.
@@ -269,8 +285,9 @@ def get_timeline(document: str | None = None) -> dict:
 def get_parameters(document: str | None = None) -> dict:
     """Return user parameters and model parameters with values and expressions.
 
-    Each parameter includes its expression, numeric value, unit, display string,
-    comment and creating feature. Supported sketch dimensions also identify the
+    Each parameter includes its expression, numeric `value` or evaluated
+    `text_value`, unit, display string, comment and creating feature.
+    Supported sketch dimensions also identify the
     dimension subtype and directly attached sketch entities. These are nominal
     feature inputs and design intent, not final evaluated dimensions after
     downstream split, remove, move, pattern, scale or other shape-changing
@@ -278,6 +295,54 @@ def get_parameters(document: str | None = None) -> dict:
     clearance.
     """
     return _call("/parameters", _doc(document))
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_drawing_info(document: str | None = None) -> dict:
+    """Describe an already-open Fusion Drawing and PERISCOPE's exact coverage.
+
+    Returns document state, Drawing product type, drawing units, whether PDF
+    capture is available, and explicit `can_read` / `cannot_read` lists. Use
+    this before reasoning about a Drawing so the released Fusion API's limits
+    are visible. An exact document name is best; a unique substring also works.
+    PERISCOPE resolves the Drawing without activating or modifying it.
+    """
+    return _call("/drawing", _doc(document))
+
+
+@mcp.tool(annotations=READ_ONLY)
+def capture_drawing(document: str | None = None) -> EmbeddedResource:
+    """Capture all sheets of an already-open Fusion Drawing as one PDF resource.
+
+    This is the visual access path for Drawing contents because Fusion's
+    released API does not expose a stable sheet/view/dimension/annotation tree.
+    PERISCOPE asks Fusion to export to a temporary PDF, embeds the bytes in the
+    MCP response, and removes the temporary file. It never activates or changes
+    the Drawing. An exact document name is best; a unique substring also works.
+    """
+    data = _call("/drawing_pdf", _doc(document))
+    if not data or not data.get("saved"):
+        raise ToolError(
+            "[internal] Fusion could not render the Drawing as PDF.\n"
+            "Fix: Wait for the Drawing to finish loading, close any command dialog, "
+            "and try again.\n"
+            "Detail: " + str((data or {}).get("error", "no detail"))[:400]
+        )
+    encoded = data.get("pdf_base64")
+    if not encoded:
+        raise ToolError(
+            "[internal] The bridge captured the Drawing but returned no PDF data."
+        )
+    name = data.get("document") or document or "drawing"
+    uri = "periscope://drawing/{0}.pdf".format(quote(str(name), safe=""))
+    return EmbeddedResource(
+        type="resource",
+        resource=BlobResourceContents(
+            uri=uri,
+            mimeType="application/pdf",
+            blob=encoded,
+        ),
+    )
 
 
 @mcp.tool(annotations=READ_ONLY)
@@ -334,7 +399,56 @@ def get_geometry_context(
 
 
 @mcp.tool(annotations=READ_ONLY)
-def get_selection(document: str | None = None) -> dict:
+def get_bodies(
+    document: str | None = None,
+    scope: Literal["all", "root"] = "all",
+    offset: Annotated[int, Field(strict=True, ge=0)] = 0,
+    limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 50,
+) -> dict:
+    """Discover evaluated B-Rep bodies without selecting or revealing anything.
+
+    Start here for a multi-body design, including one with no occurrences.
+    Scope all includes root bodies and occurrence proxies. Scope root reads
+    only the root component. Disambiguate names with occurrence_path, owner
+    and token. Follow next_offset unchanged until null with the same scope
+    and document. Check coverage and warnings. Restart if the model changes.
+    Feed tokens to get_geometry_context, get_body_topology or measure.
+    """
+    return _call("/bodies", {
+        "document": document, "scope": scope, "offset": offset, "limit": limit,
+    })
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_body_topology(
+    body_token: Annotated[str, Field(min_length=1)],
+    document: str | None = None,
+    kind: Literal["faces", "edges"] = "faces",
+    geometry_type: Annotated[str, Field(min_length=1)] | None = None,
+    offset: Annotated[int, Field(strict=True, ge=0)] = 0,
+    limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 25,
+) -> dict:
+    """Find measurable faces or edges of one evaluated body from get_bodies.
+
+    Filter faces by plane or cylinder, edges by circle, arc or line. Omit the
+    filter for all types. Coordinates are XYZ in cm in the reported frame.
+    Read points and normals for datums, axes and radii for bores, and edge
+    centres for pitch. Supply tokens to measure. A cylinder origin lies on
+    its axis and need not lie on a trimmed end. Follow next_offset until
+    null, even on empty pages. Counts refer to the unfiltered collection.
+    """
+    return _call("/body_topology", {
+        "body_token": body_token, "document": document, "kind": kind,
+        "geometry_type": geometry_type, "offset": offset, "limit": limit,
+    })
+
+
+@mcp.tool(annotations=READ_ONLY)
+def get_selection(
+    document: str | None = None,
+    cursor: Annotated[str, Field(min_length=1)] | None = None,
+    limit: Annotated[int, Field(strict=True, ge=1, le=200)] = 200,
+) -> dict:
     """Return what the user currently has selected in Fusion's UI.
 
     Each selected entity: its type, name, entityToken, the occurrence and body
@@ -343,9 +457,11 @@ def get_selection(document: str | None = None) -> dict:
     into something addressable.
 
     Also reports the running command, if any. Selection belongs to Fusion's
-    active UI; the optional `document` argument does not switch documents.
+    active UI. Pass next_cursor as cursor to continue an unchanged selection.
+    Restart without a cursor if the selection changed. The optional document
+    argument does not switch documents. For unselected bodies use get_bodies.
     """
-    return _call("/selection", _doc(document))
+    return _call("/selection", {"document": document, "cursor": cursor, "limit": limit})
 
 
 @mcp.tool(annotations=READ_ONLY)

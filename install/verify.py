@@ -1,6 +1,6 @@
 """Live verification against a running Fusion + PERISCOPE add-in.
 
-Run this from a shell after the add-in has been started in Fusion. It exercises every
+Run this from a shell after the add-in has started in Fusion. It exercises every
 token-free endpoint, checks the security posture, times each call, and prints a
 verdict plus the specific things worth eyeballing. Token-addressed measurement
 is covered by the Sprint 2 live acceptance pass once suitable entities exist.
@@ -21,6 +21,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlencode
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "server"))
@@ -60,7 +61,12 @@ def request(base, path, token, headers=None, method="GET", timeout=20):
     return status, payload, elapsed
 
 
-def main(argv=None):
+def _response_filename(path: str) -> str:
+    """Keep query strings and entity tokens out of filenames on all platforms."""
+    return path.partition("?")[0].strip("/").replace("/", "_") + ".json"
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify a live PERISCOPE bridge.")
     parser.add_argument("--probe", action="store_true", help="print the API-surface probe summary")
     parser.add_argument("--save", metavar="DIR", help="write every response to DIR")
@@ -135,9 +141,67 @@ def main(argv=None):
     if data.get("active_command"):
         record(WARN, "a Fusion command is active", str(data["active_command"]))
 
+    if data.get("has_drawing"):
+        saved = {}
+        for path, validate in (
+            ("/session", lambda d: "documents" in d and "drawing" in d),
+            ("/drawing", lambda d: d.get("pdf_capture", {}).get("supported") is True),
+            ("/selection", lambda d: "selection" in d),
+        ):
+            status, response, endpoint_elapsed = request(base, path, token)
+            if status != 200 or not response.get("ok"):
+                record(FAIL, path, json.dumps(response.get("error", response))[:250])
+                continue
+            saved[path] = response
+            record(
+                PASS if validate(response["data"]) else FAIL,
+                path,
+                "%.0f ms" % endpoint_elapsed,
+            )
+
+        status, response, endpoint_elapsed = request(
+            base, "/drawing_pdf", token, timeout=60
+        )
+        if status == 200 and response.get("ok") and response["data"].get("saved"):
+            pdf = base64.b64decode(response["data"]["pdf_base64"])
+            ok = pdf.startswith(b"%PDF-")
+            record(
+                PASS if ok else FAIL,
+                "/drawing_pdf",
+                "%d KB, %.0f ms" % (len(pdf) // 1024, endpoint_elapsed),
+            )
+            saved["/drawing_pdf"] = response
+            if args.save:
+                os.makedirs(args.save, exist_ok=True)
+                with open(os.path.join(args.save, "drawing.pdf"), "wb") as fh:
+                    fh.write(pdf)
+        else:
+            record(FAIL, "/drawing_pdf", json.dumps(response.get("error", response))[:250])
+
+        drawing_data = saved.get("/drawing", {}).get("data", {})
+        print("\nWhat the released Drawing API exposes:")
+        print("  document           %s" % drawing_data.get("document"))
+        print("  units              %s" % (drawing_data.get("drawing") or {}).get("units"))
+        print("  readable           %s" % ", ".join(
+            (drawing_data.get("coverage") or {}).get("can_read") or []
+        ))
+        print("  unavailable        %s" % ", ".join(
+            (drawing_data.get("coverage") or {}).get("cannot_read") or []
+        ))
+
+        if args.save:
+            for path, response in saved.items():
+                if path == "/drawing_pdf":
+                    continue
+                name = _response_filename(path)
+                with open(os.path.join(args.save, name), "w", encoding="utf-8") as fh:
+                    json.dump(response, fh, indent=2, ensure_ascii=False)
+            print("\n  Responses written to %s" % args.save)
+        return summarise()
+
     if not data.get("has_design"):
-        record(WARN, "no design open", str(data.get("design_note")))
-        print("\n  Open a Fusion Design document to exercise the remaining endpoints.")
+        record(WARN, "no supported document open", str(data.get("design_note")))
+        print("\n  Open a Fusion Design or Drawing document to exercise the data endpoints.")
         return summarise()
 
     # -- data endpoints ------------------------------------------------------
@@ -150,7 +214,8 @@ def main(argv=None):
         ("/timeline", lambda d: "items" in d),
         ("/parameters", lambda d: "user_parameters" in d),
         ("/geometry_context?precision=precise", lambda d: "root_bounds" in d),
-        ("/selection", lambda d: "selection" in d),
+        ("/bodies?scope=root&limit=1", lambda d: "bodies" in d and "next_offset" in d),
+        ("/selection", lambda d: "selection" in d and "next_cursor" in d),
     ]
     saved = {}
     for path, validate in checks:
@@ -165,6 +230,21 @@ def main(argv=None):
         warnings = data.get("warnings") or []
         if warnings:
             record(WARN, "  %s warnings" % path, "%d: %s" % (len(warnings), json.dumps(warnings[:2])[:200]))
+
+    # A sketch-only design can legitimately have no B-Rep bodies.
+    inventory = saved.get("/bodies?scope=root&limit=1", {}).get("data", {})
+    bodies = inventory.get("bodies", [])
+    if bodies and bodies[0].get("token"):
+        query = urlencode({"body_token": bodies[0]["token"], "limit": 1})
+        status, page, elapsed = request(base, "/body_topology?" + query, token)
+        topology = page.get("data", {})
+        saved["/body_topology"] = page
+        ok = status == 200 and "entities" in topology and "next_offset" in topology
+        record(PASS if ok else FAIL, "/body_topology", "%.0f ms" % elapsed)
+        if topology.get("warnings"):
+            record(WARN, "/body_topology warnings", str(topology["warnings"][:2])[:200])
+    else:
+        record(INFO, "/body_topology skipped", "No usable first root body.")
 
     # -- viewport ------------------------------------------------------------
     status, payload, elapsed = request(base, "/viewport", token, timeout=40)
@@ -247,7 +327,7 @@ def main(argv=None):
     if args.save:
         os.makedirs(args.save, exist_ok=True)
         for path, payload in saved.items():
-            name = path.strip("/").replace("/", "_") + ".json"
+            name = _response_filename(path)
             with open(os.path.join(args.save, name), "w", encoding="utf-8") as fh:
                 json.dump(payload, fh, indent=2, ensure_ascii=False)
         print("\n  Responses written to %s" % args.save)

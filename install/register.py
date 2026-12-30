@@ -12,9 +12,15 @@ applications. Two rules govern everything here:
 
 Usage:
     python install/register.py --show          # print what would change
-    python install/register.py --desktop       # write Claude Desktop config
+    python install/register.py --desktop       # write Claude Desktop config (classic builds)
     python install/register.py --claude-code   # run `claude mcp add`
     python install/register.py --all
+
+Current unified Claude desktop builds ignore `mcpServers` in
+claude_desktop_config.json and discard the key on their next preferences write
+(DEVLOG 2026-08-04). For the unified app's chat side, build and install the
+MCPB bundle instead: `python install/build_mcpb.py`. --desktop remains for
+classic Claude Desktop builds.
 """
 
 import argparse
@@ -62,6 +68,10 @@ def desktop_config_path():
 
 
 def register_desktop(dry_run=False):
+    print("  NOTE: current unified Claude desktop builds ignore `mcpServers` in this")
+    print("  file and discard the key on their next preferences write. For the unified")
+    print("  app's chat side, build and install the MCPB bundle instead:")
+    print("      python install/build_mcpb.py")
     path = desktop_config_path()
     if not os.path.exists(path):
         print("  Claude Desktop config not found at %s" % path)

@@ -6,16 +6,31 @@ on safety grounds. This file tells you how to get correct answers cheaply.
 
 ## Getting connected
 
-- **As an MCP client:** twelve stdio tools, registered per the README. Start
+- **As an MCP client:** sixteen stdio tools, registered per the README. Start
   with `fusion_health` whenever anything misbehaves — it answers even when
   Fusion is busy or closed, and its error objects contain the exact fix.
 - **Direct HTTP** (for shells/scripts): `http://127.0.0.1:8735` with
   `Authorization: Bearer <token>`. The token file lives **beside the installed
   add-in**: `%APPDATA%\Autodesk\Autodesk Fusion 360\API\AddIns\Periscope\token`.
   Endpoints mirror the tools: `/health /session /tree /joints /rigid_groups
-  /constraints /timeline /parameters /measure /geometry_context /selection
+  /constraints /timeline /parameters /drawing /drawing_pdf /measure
+  /geometry_context /bodies /body_topology /selection
   /viewport /probe` (GET only). `entity_tokens` takes a URL-encoded JSON array.
 - One-shot everything-dump: `python install/verify.py --save <dir> --probe`.
+
+## Inspect a part without picking it
+
+Use `get_bodies` before attempting UI selection, including in designs with zero
+occurrences. Keep hidden bodies in the inventory. Follow `next_offset` with
+the same scope and document until null. Discover datum faces, bore axes and
+rim centres with `get_body_topology`. A sparse filter can return an empty
+page before the end. See the [inspection skill](skills/periscope/SKILL.md)
+for coordinate checks and the axis-height calculation.
+
+For existing picks, pass `next_cursor` to `get_selection`. Restart on a stale
+cursor. If continuation is unavailable, state how many entries remain.
+For duplicate document names omit `document` to inspect the active one.
+Use `get_drawing_info` and `capture_drawing` for an open Drawing.
 
 ## The discipline that matters most
 
@@ -45,7 +60,7 @@ and viewport appearance — and get them plausibly, expensively wrong.
 Entity **tokens** are the connective tissue. Sources: `get_assembly_tree`
 nodes, `get_rigid_groups` members, `get_timeline` entities (construction
 planes!), `get_selection`, and `get_parameters` → `dimension_attachment.entity`.
-All feed `measure` and `get_geometry_context`.
+Use supported body tokens for bounds and supported face or edge tokens for measurements.
 
 Useful patterns:
 

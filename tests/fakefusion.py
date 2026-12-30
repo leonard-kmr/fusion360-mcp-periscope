@@ -318,6 +318,7 @@ class Design(Base):
     _TYPE = "adsk::fusion::Design"
 
     def __init__(self, root, timeline, user_params, all_params, design_type=1):
+        self.productType = "DesignProductType"
         self.rootComponent = root
         self.timeline = timeline
         self.userParameters = Collection(user_params)
@@ -341,25 +342,67 @@ class _FusionUnits(Base):
 # -- application layer -------------------------------------------------------
 
 
+class Drawing(Base):
+    _TYPE = "adsk::drawing::Drawing"
+
+    def __init__(self, default_length: str = "mm", pdf_bytes: bytes | None = None) -> None:
+        self.productType = "FusionDrawingProductType"
+        self.unitsManager = UnitsManager(default_length)
+        self.parentDocument = None
+        self.exportManager = DrawingExportManager(pdf_bytes)
+
+
+class PDFExportOptions(Base):
+    _TYPE = "adsk::drawing::PDFExportOptions"
+
+    def __init__(self, filename: str) -> None:
+        self.filename = filename
+        self.useLineWeights = False
+        self.openPDF = True
+
+
+class DrawingExportManager(Base):
+    _TYPE = "adsk::drawing::DrawingExportManager"
+
+    def __init__(self, pdf_bytes: bytes | None = None) -> None:
+        self.pdf_bytes = pdf_bytes or b"%PDF-1.4\n% PERISCOPE fake drawing\n%%EOF\n"
+        self.executed = []
+
+    def createPDFExportOptions(self, filename: str) -> PDFExportOptions:
+        return PDFExportOptions(filename)
+
+    def execute(self, options: PDFExportOptions) -> bool:
+        with open(options.filename, "wb") as fh:
+            fh.write(self.pdf_bytes)
+        self.executed.append(options)
+        return True
+
+
 class Document(Base):
     _TYPE = "adsk::core::Document"
 
-    def __init__(self, name, design=None, active=True):
+    def __init__(self, name, design=None, active=True, drawing=None):
         self.name = name
         self._design = design
+        self.drawing = drawing
+        if drawing is not None:
+            drawing.parentDocument = self
         self.isActive = active
         self.isModified = True
         self.isSaved = False
         self.version = "1"
-        self.products = _Products(design)
+        self.products = _Products(design, drawing)
 
 
 class _Products(Collection):
-    def __init__(self, design):
-        super().__init__([design] if design is not None else [])
+    def __init__(self, design, drawing=None):
+        super().__init__([item for item in (design, drawing) if item is not None])
 
     def itemByProductType(self, product_type):
-        return self._items[0] if self._items else None
+        for item in self._items:
+            if getattr(item, "productType", None) == product_type:
+                return item
+        return None
 
 
 class Selection(Base):
@@ -547,7 +590,9 @@ class Application(Base):
     @property
     def activeProduct(self):
         document = self.activeDocument
-        return document._design if document is not None else None
+        if document is None:
+            return None
+        return document._design or document.drawing
 
 
 # -- the canonical scenario --------------------------------------------------
@@ -642,7 +687,7 @@ def build_scenario(with_hostile_entity=True):
 
     design = Design(root, timeline, user_params, model_params)
     document = Document("PeriscopeTest v3", design, active=True)
-    other = Document("SomeDrawing", None, active=False)
+    other = Document("SomeDrawing", None, active=False, drawing=Drawing())
 
     ui = UserInterface(selections=[Selection(face_plate)], command="")
     app = Application(documents=[document, other], ui=ui)

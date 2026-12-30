@@ -1,4 +1,4 @@
-"""The operation registry: the only place the bridge knows what a design is.
+"""The operation registry: the bridge's Product-resolution boundary.
 
 Every function here runs on Fusion's main thread, called from
 `marshal.Marshaller._on_main_thread`. They are thin: resolve the document,
@@ -12,6 +12,7 @@ import importlib
 import json
 import os
 import sys
+from typing import Any, NoReturn
 
 from . import errors
 from . import logsetup
@@ -31,9 +32,19 @@ class Ops:
     single call.
     """
 
-    def __init__(self, adsk_core, adsk_fusion, app, version_info, dev_mode=False, extractor_path=None):
+    def __init__(
+        self,
+        adsk_core,
+        adsk_fusion,
+        app,
+        version_info,
+        dev_mode=False,
+        extractor_path=None,
+        adsk_drawing=None,
+    ):
         self._core = adsk_core
         self._fusion = adsk_fusion
+        self._drawing_api = adsk_drawing
         self._app = app
         self._version_info = version_info
         self._dev_mode = bool(dev_mode)
@@ -53,6 +64,17 @@ class Ops:
                 sys.path.remove(self._extractor_path)
             sys.path.insert(0, self._extractor_path)
             LOG.info("extractor path override: %s", self._extractor_path)
+            loaded = sys.modules.get(_RELOADABLE_PREFIX)
+            loaded_file = os.path.abspath(getattr(loaded, "__file__", "") or "")
+            wanted_root = os.path.abspath(self._extractor_path)
+            if loaded_file and os.path.commonpath([loaded_file, wanted_root]) != wanted_root:
+                # A prior add-in instance may have left the installed mirror in
+                # sys.modules. An explicit override must actually override it.
+                for name in list(sys.modules):
+                    if name == _RELOADABLE_PREFIX or name.startswith(
+                        _RELOADABLE_PREFIX + "."
+                    ):
+                        sys.modules.pop(name, None)
         try:
             import periscope_extract  # noqa: PLC0415 - deliberately late
 
@@ -109,6 +131,27 @@ class Ops:
             )
         return design
 
+    def _drawing(self, params: dict[str, str]) -> Any:
+        """Resolve the requested document to a Drawing, or raise a typed error."""
+        extract = self._extractor()
+        wanted = (params or {}).get("document")
+        drawing, note = extract.resolve_drawing(
+            self._app,
+            wanted,
+            drawing_document_cast=self._drawing_document_cast(),
+        )
+        if drawing is None:
+            raise errors.BridgeError(
+                errors.NOT_FOUND if wanted else errors.NO_DOCUMENT,
+                note or "No Fusion Drawing is open.",
+            )
+        return drawing
+
+    def _drawing_document_cast(self) -> Any:
+        drawing_document = getattr(self._drawing_api, "DrawingDocument", None)
+        cast = getattr(drawing_document, "cast", None)
+        return cast if callable(cast) else None
+
     @staticmethod
     def _int_param(params, name, default=None, minimum=None, maximum=None):
         raw = (params or {}).get(name)
@@ -150,7 +193,7 @@ class Ops:
         return value
 
     @staticmethod
-    def _raise_extractor_error(exc):
+    def _raise_extractor_error(exc: Exception) -> NoReturn:
         """Translate a bounded extractor-domain error into the bridge taxonomy."""
         code = getattr(exc, "code", None)
         known = {
@@ -179,14 +222,22 @@ class Ops:
         payload["dev_mode"] = self._dev_mode
         if self._extract is not None:
             try:
-                payload.update(self._extract.health_snapshot(self._app))
+                payload.update(
+                    self._extract.health_snapshot(
+                        self._app,
+                        drawing_document_cast=self._drawing_document_cast(),
+                    )
+                )
             except Exception as exc:  # noqa: BLE001
                 LOG.exception("health snapshot failed")
                 payload["snapshot_error"] = "{0}: {1}".format(type(exc).__name__, exc)
         return payload
 
     def session(self, params):
-        return self._extractor().extract_session(self._app)
+        return self._extractor().extract_session(
+            self._app,
+            drawing_document_cast=self._drawing_document_cast(),
+        )
 
     def tree(self, params):
         depth = self._int_param(params, "depth", default=None, minimum=1, maximum=64)
@@ -212,6 +263,15 @@ class Ops:
 
     def parameters(self, params):
         return self._extractor().extract_parameters(self._design(params))
+
+    def drawing(self, params: dict[str, str]) -> dict[str, Any]:
+        extract = self._extractor()
+        return extract.extract_drawing(
+            self._drawing(params), requested_document=(params or {}).get("document")
+        )
+
+    def drawing_pdf(self, params: dict[str, str]) -> dict[str, Any]:
+        return self._extractor().capture_drawing_pdf(self._drawing(params))
 
     def measure(self, params):
         extract = self._extractor()
@@ -247,8 +307,39 @@ class Ops:
         except Exception as exc:  # noqa: BLE001 - typed extractor boundary
             self._raise_extractor_error(exc)
 
-    def selection(self, params):
-        return self._extractor().extract_selection(self._app)
+    def bodies(self, params: dict[str, str]) -> dict[str, Any]:
+        try:
+            return self._extractor().extract_bodies(
+                self._design(params),
+                scope=params.get("scope", "all"),
+                offset=self._int_param(params, "offset", default=0),
+                limit=self._int_param(params, "limit", default=50),
+            )
+        except ValueError as exception:
+            self._raise_extractor_error(exception)
+
+    def body_topology(self, params: dict[str, str]) -> dict[str, Any]:
+        try:
+            return self._extractor().extract_body_topology(
+                self._design(params),
+                body_token=params.get("body_token", ""),
+                kind=params.get("kind", "faces"),
+                geometry_type=params.get("geometry_type"),
+                offset=self._int_param(params, "offset", default=0),
+                limit=self._int_param(params, "limit", default=25),
+            )
+        except ValueError as exception:
+            self._raise_extractor_error(exception)
+
+    def selection(self, params: dict[str, str]) -> dict[str, Any]:
+        try:
+            return self._extractor().extract_selection(
+                self._app,
+                cursor=params.get("cursor"),
+                limit=self._int_param(params, "limit", default=200),
+            )
+        except ValueError as exception:
+            self._raise_extractor_error(exception)
 
     def viewport(self, params):
         width = self._int_param(params, "width", default=None, minimum=64, maximum=4096)
@@ -276,8 +367,12 @@ class Ops:
             "constraints": self.constraints,
             "timeline": self.timeline,
             "parameters": self.parameters,
+            "drawing": self.drawing,
+            "drawing_pdf": self.drawing_pdf,
             "measure": self.measure,
             "geometry_context": self.geometry_context,
+            "bodies": self.bodies,
+            "body_topology": self.body_topology,
             "selection": self.selection,
             "viewport": self.viewport,
             "probe": self.probe,
@@ -293,8 +388,12 @@ ROUTES = {
     "/constraints": "constraints",
     "/timeline": "timeline",
     "/parameters": "parameters",
+    "/drawing": "drawing",
+    "/drawing_pdf": "drawing_pdf",
     "/measure": "measure",
     "/geometry_context": "geometry_context",
+    "/bodies": "bodies",
+    "/body_topology": "body_topology",
     "/selection": "selection",
     "/viewport": "viewport",
     "/probe": "probe",

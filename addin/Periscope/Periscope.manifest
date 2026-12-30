@@ -3,9 +3,9 @@
     "type": "addin",
     "author": "Leonard Kumar",
     "description": {
-        "": "PERISCOPE - read-only live-session bridge. Exposes the open design's assembly tree, joints, rigid groups, assembly constraints, timeline health, parameters and selection over loopback HTTP for an MCP client. Read-only: it cannot modify your design."
+        "": "PERISCOPE reads open Fusion Designs and Drawings for a local MCP client. Discover bodies, faces and edges, inspect assembly health, measure geometry and capture views without modifying the document."
     },
-    "version": "1.1.0",
+    "version": "1.3.0",
     "runOnStartup": true,
     "supportedOS": "windows|mac",
     "editEnabled": true

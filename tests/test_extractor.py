@@ -72,6 +72,24 @@ def test_session_reports_documents_and_units(scenario):
     assert names == {"PeriscopeTest v3", "SomeDrawing"}
     assert payload["design"]["design_type"] == "parametric"
     assert payload["design"]["units"]["internal"] == "cm"
+    documents = {document["name"]: document for document in payload["documents"]}
+    assert documents["PeriscopeTest v3"]["kind"] == "design"
+    assert documents["SomeDrawing"]["kind"] == "drawing"
+    assert documents["SomeDrawing"]["is_drawing"] is True
+
+
+def test_session_reports_active_drawing_and_pdf_capability():
+    app, _ = fakefusion.build_scenario()
+    try:
+        for document in app.documents:
+            document.isActive = document.name == "SomeDrawing"
+        payload = extract.extract_session(app)
+        assert payload["active_document"] == "SomeDrawing"
+        assert payload.get("design") is None
+        assert payload["drawing"]["product_type"] == "FusionDrawingProductType"
+        assert payload["drawing"]["pdf_capture_supported"] is True
+    finally:
+        app.shutdown()
 
 
 def test_health_snapshot_is_cheap_and_answers_without_walking(scenario):
@@ -80,6 +98,7 @@ def test_health_snapshot_is_cheap_and_answers_without_walking(scenario):
     assert snapshot["has_design"] is True
     assert snapshot["active_document"] == "PeriscopeTest v3"
     assert snapshot["timeline_count"] == 8
+    assert snapshot["has_drawing"] is False
 
 
 # -- tree -------------------------------------------------------------------

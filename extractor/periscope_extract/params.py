@@ -8,12 +8,14 @@ path. Large designs have thousands, so they are capped with an honest note.
 """
 
 from time import monotonic
+from typing import Any
 
 from . import refs
 from . import safe
 
 MAX_MODEL_PARAMS = 1500
 DIMENSION_ATTACHMENT_BUDGET_SECONDS = 4.0
+TEXT_PARAMETER_VALUE_TYPE = 1  # adsk.fusion.ParameterValueTypes.TextParameterValueType
 
 PARAMETER_NOTE = (
     "Parameters are feature inputs and design intent. They are not final evaluated "
@@ -140,21 +142,29 @@ def extract_parameters(design):
 
 
 def _param(
-    param,
-    units,
-    collector,
-    is_user,
-    dimension_indexes=None,
-    include_dimension_attachment=True,
-):
-    value = safe.get_num(param, "value", None, collector)
+    param: Any,
+    units: Any,
+    collector: safe.Collector,
+    is_user: bool,
+    dimension_indexes: dict | None = None,
+    include_dimension_attachment: bool = True,
+) -> dict[str, Any]:
     unit = safe.get_str(param, "unit", None, collector)
+    value_type = safe.get(param, "valueType")
+    is_text = value_type == TEXT_PARAMETER_VALUE_TYPE or (
+        value_type is None and (unit or "").lower() == "text"
+    )
+    # Fusion raises on a numeric read of a text parameter. The expression can
+    # contain references or conditionals, so read the evaluated string directly.
+    value = None if is_text else safe.get_num(param, "value", None, collector)
+    text = safe.get_str(param, "textValue", None, collector) if is_text else None
     node = {
         "name": safe.get_str(param, "name", collector=collector),
         "expression": safe.get_str(param, "expression", None, collector),
         "value": value,
+        "text_value": text,
         "unit": unit,
-        "display": refs.format_value(units, value, unit),
+        "display": text if is_text else refs.format_value(units, value, unit),
         "comment": safe.get_str(param, "comment", None, collector) or None,
         "is_user_parameter": is_user,
         "token": safe.get_str(param, "entityToken", None, collector),

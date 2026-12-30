@@ -5,4 +5,4 @@ Fusion's main thread and a JSON response back out. What that request *means* is
 entirely the extractor's business.
 """
 
-__version__ = "1.1.0"
+__version__ = "1.3.0"

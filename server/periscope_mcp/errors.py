@@ -30,7 +30,7 @@ DEFAULT_FIX = {
         "Fusion didn't respond in time. A command dialog, a long compute or a cloud "
         "sync may be blocking it. Close any open dialog in Fusion and try again."
     ),
-    NO_DOCUMENT: "Open a Fusion Design document and try again.",
+    NO_DOCUMENT: "Open the Fusion Design or Drawing document required by this tool and try again.",
     AUTH_FAILED: (
         "The PERISCOPE token is missing or does not match. Re-run install/install.py, "
         "then restart the add-in and this MCP client."

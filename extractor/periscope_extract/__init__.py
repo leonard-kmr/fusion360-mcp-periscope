@@ -16,7 +16,9 @@ Two invariants hold throughout:
 Standard library only -- this runs inside Fusion's embedded interpreter.
 """
 
+from .bodies import extract_bodies
 from .constraints import extract_constraints
+from .drawing import capture_drawing_pdf, extract_drawing
 from .groups import extract_rigid_groups
 from .geometry import extract_geometry_context
 from .joints import extract_joints
@@ -24,22 +26,27 @@ from .measurement import measure
 from .params import extract_parameters
 from .probe import probe_api
 from .selection import extract_selection
-from .session import extract_session, health_snapshot, resolve_design
+from .session import extract_session, health_snapshot, resolve_design, resolve_drawing
 from .timeline import extract_timeline
+from .topology import extract_body_topology
 from .tree import extract_tree
 from .viewport import capture_viewport
 
-__version__ = "1.1.0"
+__version__ = "1.3.0"
 
 # Verified against this Fusion build; recorded so a payload can be traced back
 # to the API surface it was written for.
 VERIFIED_AGAINST = {
-    "fusion_api_version": "2704.1.36",
+    "fusion_api_version": "2704.1.53",
     "embedded_python": "3.14.0",
 }
 
 __all__ = [
+    "extract_bodies",
+    "extract_body_topology",
     "extract_constraints",
+    "capture_drawing_pdf",
+    "extract_drawing",
     "extract_geometry_context",
     "extract_joints",
     "extract_parameters",
@@ -53,6 +60,7 @@ __all__ = [
     "measure",
     "probe_api",
     "resolve_design",
+    "resolve_drawing",
     "__version__",
     "VERIFIED_AGAINST",
 ]

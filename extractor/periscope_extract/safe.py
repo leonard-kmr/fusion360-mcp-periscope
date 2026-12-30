@@ -10,6 +10,8 @@ imported by unit tests that run outside Fusion.
 """
 
 import traceback
+from collections.abc import Iterator
+from typing import Any
 
 # Truncate anything pathological before it reaches an LLM context window.
 MAX_STR = 4000
@@ -166,13 +168,16 @@ def get_num(obj, name, default=None, collector=None, where=None):
     return number
 
 
-def iterate(collection, collector=None, where=None, limit=MAX_LIST):
-    """Yield items from a Fusion collection or a plain list.
+def iterate(
+    collection: Any, collector: Collector | None = None, where: str | None = None,
+    limit: int = MAX_LIST,
+) -> Iterator[Any]:
+    """Yield items from a Fusion collection, vector, or plain list.
 
-    Both shapes turn up in the same extractor call: `Component.joints` is a
-    Fusion collection with `count`/`item(i)`, while `Component.allJoints` is a
-    plain `list[Joint]`. Index access is preferred over `__iter__` because the
-    iterator protocol misbehaves on some proxy objects and because indexing
+    `Component.joints` exposes `count`/`item(i)`, while `Component.allJoints`
+    can return a vector with `len` and indexing, or a plain list.
+    Index access is preferred over `__iter__` because the iterator protocol
+    misbehaves on some proxy objects and because indexing
     lets a single bad element be skipped instead of aborting the walk.
     """
     if collection is None:
@@ -190,13 +195,10 @@ def iterate(collection, collector=None, where=None, limit=MAX_LIST):
                 yield item
         return
 
-    count = get(collection, "count", None, collector, where)
-    if count is None:
-        try:
-            count = len(collection)
-        except Exception:  # noqa: BLE001
-            count = None
+    count = count_of(collection, collector, where)
     getter = getattr(collection, "item", None)
+    if not callable(getter):
+        getter = getattr(collection, "__getitem__", None)
     if count is None or not callable(getter):
         # No usable index access: fall back to the iterator protocol.
         try:
@@ -208,10 +210,6 @@ def iterate(collection, collector=None, where=None, limit=MAX_LIST):
         except Exception as exc:  # noqa: BLE001
             if collector is not None:
                 collector.warn("{0}.__iter__".format(where or "collection"), exc)
-        return
-    try:
-        count = int(count)
-    except (TypeError, ValueError):
         return
     for index in range(min(count, limit)):
         try:
@@ -229,11 +227,22 @@ def iterate(collection, collector=None, where=None, limit=MAX_LIST):
         )
 
 
-def count_of(collection, collector=None, where=None):
+def count_of(
+    collection: Any, collector: Collector | None = None, where: str | None = None
+) -> int | None:
     if collection is None:
         return None
     if isinstance(collection, (list, tuple)):
         return len(collection)
+    # Fusion's SWIG vectors implement the sequence protocol without a count
+    # property. Keep reporting failures of real collection.count properties.
+    if hasattr(type(collection), "__len__") and not hasattr(type(collection), "count"):
+        try:
+            return len(collection)
+        except Exception as exc:  # noqa: BLE001
+            if collector is not None:
+                collector.warn("{0}.__len__".format(where or _type_name(collection)), exc)
+            return None
     value = get(collection, "count", None, collector, where)
     if value is None:
         try:

@@ -77,11 +77,23 @@ def installed(tmp_path, monkeypatch):
     app, _ = fakefusion.build_scenario()
     adsk = types.ModuleType("adsk")
     core = types.ModuleType("adsk.core")
+    drawing = types.ModuleType("adsk.drawing")
     core.Application = type("Application", (), {"get": staticmethod(lambda: app)})
     core.CustomEventHandler = fakefusion.CustomEventHandler
+    drawing.DrawingDocument = type(
+        "DrawingDocument",
+        (),
+        {"cast": staticmethod(lambda document: document if document.drawing else None)},
+    )
     adsk.core = core
+    adsk.drawing = drawing
     adsk.fusion = types.ModuleType("adsk.fusion")
-    for name, module in (("adsk", adsk), ("adsk.core", core), ("adsk.fusion", adsk.fusion)):
+    for name, module in (
+        ("adsk", adsk),
+        ("adsk.core", core),
+        ("adsk.drawing", drawing),
+        ("adsk.fusion", adsk.fusion),
+    ):
         monkeypatch.setitem(sys.modules, name, module)
 
     for name in list(sys.modules):
@@ -110,7 +122,7 @@ def get(port, path):
         return json.loads(response.read().decode("utf-8"))
 
 
-def test_the_installed_copy_is_complete():
+def test_the_installed_copy_is_complete() -> None:
     """A missing module here means Run does nothing and only the user finds out."""
     for relative in (
         "Periscope.py", "Periscope.manifest",
@@ -122,6 +134,9 @@ def test_the_installed_copy_is_complete():
         "periscope_extract/joints.py", "periscope_extract/groups.py",
         "periscope_extract/timeline.py", "periscope_extract/probe.py",
         "periscope_extract/measurement.py", "periscope_extract/geometry.py",
+        "periscope_extract/drawing.py",
+        "periscope_extract/bodies.py", "periscope_extract/topology.py",
+        "periscope_extract/topology_descriptors.py",
     ):
         assert os.path.exists(os.path.join(ADDIN, *relative.split("/"))), relative
 

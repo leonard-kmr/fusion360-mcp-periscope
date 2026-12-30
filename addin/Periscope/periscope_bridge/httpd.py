@@ -10,9 +10,13 @@ Contract (every endpoint is GET; every response is JSON):
     GET /constraints     assembly constraints (Assemble > Joint/Constrain)
     GET /timeline        timeline items with health states
     GET /parameters      user and model parameters
+    GET /drawing         Drawing document metadata and explicit API coverage
+    GET /drawing_pdf     all Drawing sheets as one temporary embedded PDF
     GET /measure         direct token-addressed distance/angle measurement
     GET /geometry_context evaluated bounds, transforms and plane context
-    GET /selection       current UI selection
+    GET /bodies          root and occurrence B-Rep body pages
+    GET /body_topology   faces or edges of a single body with geometric descriptors
+    GET /selection       current UI selection with change-checked pagination
     GET /viewport        base64 PNG of the active viewport
     GET /probe           API-surface self-test (diagnostics)
 

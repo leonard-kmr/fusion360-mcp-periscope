@@ -1,0 +1,4 @@
+interface:
+  display_name: "Periscope for Autodesk Fusion"
+  short_description: "Inspect and measure open Fusion designs and drawings"
+  default_prompt: "Use $periscope to inspect my open Fusion design and measure the mounting pattern from evaluated geometry."

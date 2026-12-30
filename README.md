@@ -1,90 +1,59 @@
-# PERISCOPE — Read-only Fusion 360 MCP
+# PERISCOPE · Read-only MCP for Autodesk Fusion
 
-**Let a local AI inspect the Autodesk Fusion design you have open — without letting it touch anything.**
+Inspect an open Autodesk Fusion Design or Drawing from a local MCP client. **Version 1.3.0** can find and measure hidden geometry with nothing selected. The camera, visibility, timeline and document stay where you left them.
 
-PERISCOPE exposes the live Fusion session as structured, strictly read-only [MCP](https://modelcontextprotocol.io) tools: assembly tree, joints, rigid groups, assembly constraints, timeline health, parameters, current selection, viewport screenshots — plus **direct measurement** (`measure`, `get_geometry_context`) so answers come from evaluated geometry, not guesswork.
+> Find the two outer mounting holes in the plate. Measure their pitch and the height of each axis above the underside. Show which geometry you used.
 
-> *"List all joints, rigid groups, and constraints in my active design, and tell me which ones are in error or conflict."*
-> *"Measure the minimum clearance between these two components."*
-> *"What did I just select, and what drives its dimensions?"*
+Start with `get_bodies`, even if the assembly tree is empty. Follow a body token into `get_body_topology` to find planes, cylinders and circular edges. Use the resulting tokens with `measure`. Use `get_geometry_context` for the final extents of the part.
 
-**Status: working, actively developed, Windows-verified.** macOS paths exist but are untested. Expect rough edges; the tools report their own limits honestly.
+## Architecture
 
-## Read-only means read-only
-
-There is **no write path in this codebase**. No mutation tools, no "run Python in Fusion" escape hatch, no timeline rollback; the local bridge answers no HTTP method other than GET. This is a property of the code, enforced by a regression test that fails the build if a mutating call appears — not a runtime flag. It is safe to query mid-command, mid-design, without wondering what it might do.
-
-## How it works
-
-```
-Any MCP client (Claude Desktop, Claude Code, others)
-        │  MCP over stdio
-        ▼
- periscope_mcp            external Python process (official `mcp` SDK)
-        │  HTTP GET, 127.0.0.1:8735, bearer token
-        ▼
- Fusion add-in bridge     inside Fusion's embedded Python, stdlib only
-        ▼
- the live Fusion session  (all API calls on Fusion's main thread)
+```text
+Local MCP client
+    │ stdio
+Python MCP server
+    │ authenticated GET on 127.0.0.1
+Fusion add-in
+    │ custom event on Fusion's main thread
+Read-only extractor
 ```
 
-Two processes, because the Fusion API only exists inside Fusion's interpreter and is not thread-safe. The bridge binds loopback only and requires a locally generated bearer token on every request.
+The Python server and Fusion run in separate processes. The add-in uses Fusion's embedded interpreter and the standard library. The connector has no arbitrary code execution or design editing tools. Viewport images and Drawing PDFs use temporary local files. Tool results, including design data, go to your chosen client. Its privacy settings apply.
 
 ## Quick start
 
-Requirements: Windows, Autodesk Fusion, Python 3.10+.
+Windows is the tested platform. Install Autodesk Fusion and Python 3.10 or later. macOS paths are provided but remain unverified.
 
-```bash
-git clone https://github.com/VXNTedits/fusion360-mcp-periscope
+```powershell
+git clone https://github.com/leonard-kmr/fusion360-mcp-periscope
 cd fusion360-mcp-periscope
 python install/install.py
 ```
 
-Then in Fusion: **Shift+S → Add-Ins tab → Periscope → Run** (tick *Run on Startup*).
+In Fusion press **Shift+S**, run **Periscope** and enable **Run on Startup**. With a Design open, run `python install/verify.py --probe`.
 
-Verify from a shell:
+For Codex on Windows, register from the clone using PowerShell.
 
-```bash
-python install/verify.py --probe
+```powershell
+codex mcp add periscope --env "PYTHONPATH=$PWD\server" -- "$PWD\server\.venv\Scripts\python.exe" -m periscope_mcp
 ```
 
-Register with Claude Desktop / Claude Code:
+The optional [Periscope skill](skills/periscope/SKILL.md) guides discovery and measurement. To install it, copy the `skills/periscope` directory to your Codex skills directory, normally `~/.codex/skills/`. Start a fresh session and call `fusion_health`.
 
-```bash
-python install/register.py --show   # preview
-python install/register.py --all
-```
+For Claude Code use `python install/register.py --claude-code`. For Claude Desktop use `python install/build_mcpb.py` and install the generated `dist/periscope.mcpb` locally. Other stdio clients can launch the server environment's Python with `-m periscope_mcp` and `PYTHONPATH` set to the absolute `server` directory.
 
-Any other stdio-MCP client — point it at:
+See the [installation notes](install/README.md) for upgrades and rollback.
 
-```json
-{
-  "command": "<repo>/server/.venv/Scripts/python.exe",
-  "args": ["-m", "periscope_mcp"],
-  "env": { "PYTHONPATH": "<repo>/server" }
-}
-```
+## What you can inspect
 
-Note: the registered command points into your clone — don't move the folder after installing.
+The [sixteen read-only tools](FEATURES.md) cover body and feature discovery, evaluated dimensions, assembly relationships, timeline health, parameters, the current selection, viewport and Drawing capture. See the [agent guide](AGENTS.md) for how to interpret the results and the [verification guide](tests/README.md) for test instructions.
 
-## The tools
-
-Twelve, all annotated read-only. See [FEATURES.md](FEATURES.md) for details and [AGENTS.md](AGENTS.md) for AI-facing usage guidance.
-
-`fusion_health` · `get_session_info` · `get_assembly_tree` · `get_joints` · `get_rigid_groups` · `get_constraints` · `get_timeline` · `get_parameters` · `measure` · `get_geometry_context` · `get_selection` · `capture_viewport`
-
-## Design principles
-
-- **Measured over inferred.** Distances and extents come from Fusion's `MeasureManager` and evaluated B-Rep bounds. Every value is classified `fusion_measured`, `fusion_reported`, or `derived` (with the formula shown). Parameters are labeled as nominal inputs, because a `1000 mm` extrusion parameter says nothing about what downstream features left behind.
-- **Honest gaps.** "This design has none" and "the API cannot see this" are never the same answer. Coverage blocks, truncation notes, and inline error nodes make the difference explicit — a design with one broken feature stays inspectable, because the broken feature is usually what you're asking about.
-- **Boring security.** Loopback-only bind (refuses to start otherwise), per-install token compared with `hmac.compare_digest`, browser `Origin` and DNS-rebinding `Host` checks, failing closed. Design data leaves the machine only as answers into your own AI conversation.
-
-## Limits (current)
-
-- Inspects **open** Design documents; does not browse cloud files, drawings, or version history.
-- Constraint *relationship entities* (which faces an existing constraint mates) are not readable — the Fusion API only exposes them after a timeline roll, which is a write, which PERISCOPE refuses. Names, health, error text, offsets, and timeline order are fully reported.
-- Very large assemblies get bounded, explicitly-labeled partial results rather than hangs.
-- One request at a time inside Fusion (by design); a modal dialog or long compute yields a clean `fusion_busy`.
+- Only documents already open in Fusion are available. Omit the document name for the active tab. A duplicate exact name requires disambiguation.
+- Large queries return bounded pages. An empty filtered page may have a continuation. Restart after edits.
+- Fusion does not expose body Browser folder membership through the supported API. Use owner, occurrence path and token to distinguish bodies.
+- Drawing capture includes all sheets in one PDF. A structured view or dimension tree is unavailable.
+- The API may require a timeline change to read constraint entities. Periscope leaves the timeline alone and reports that gap.
+- A modal dialog or long computation may yield `fusion_busy`. Retry when Fusion is responsive.
 
 ## Credits
 

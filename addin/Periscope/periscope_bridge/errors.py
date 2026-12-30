@@ -14,7 +14,7 @@ BRIDGE_UNREACHABLE = "bridge_unreachable"
 # Fusion accepted the request but its main thread did not run our handler in
 # time. Almost always a modal dialog or a long compute.
 FUSION_BUSY = "fusion_busy"
-# No document open, or the open document is not a Fusion Design.
+# No suitable Design or Drawing document is open for the requested operation.
 NO_DOCUMENT = "no_document"
 # Missing or wrong bearer token.
 AUTH_FAILED = "auth_failed"
@@ -52,7 +52,7 @@ DEFAULT_FIX = {
         "sync may be blocking it. Close any open dialog in Fusion and try again."
     ),
     NO_DOCUMENT: (
-        "Open a Fusion Design document (not a drawing or an empty session) and try again."
+        "Open the Fusion Design or Drawing document required by this tool and try again."
     ),
     AUTH_FAILED: (
         "The PERISCOPE token file is missing or does not match. "

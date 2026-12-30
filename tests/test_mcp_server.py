@@ -14,6 +14,8 @@ import asyncio
 import json
 import os
 import sys
+from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -36,8 +38,12 @@ TOOL_NAMES = {
     "get_constraints",
     "get_timeline",
     "get_parameters",
+    "get_drawing_info",
+    "capture_drawing",
     "measure",
     "get_geometry_context",
+    "get_bodies",
+    "get_body_topology",
     "get_selection",
     "capture_viewport",
 }
@@ -85,10 +91,10 @@ def live(tmp_path_factory):
 # -- registration -----------------------------------------------------------
 
 
-def test_all_twelve_tools_are_registered(live):
+def test_complete_read_only_tool_set_is_registered(live: tuple[Harness, Path]) -> None:
     harness, home = live
 
-    async def body(session):
+    async def body(session: ClientSession) -> Any:
         return await session.list_tools()
 
     result = run(harness.port, home, body)
@@ -206,6 +212,31 @@ def test_viewport_returns_image_content(live):
     assert image.type == "image"
     assert image.mimeType == "image/png"
     assert image.data
+
+
+def test_drawing_info_and_pdf_resource_round_trip(live: tuple[Harness, Path]) -> None:
+    harness, home = live
+
+    async def body(session: ClientSession) -> dict[str, Any]:
+        return {
+            "info": await session.call_tool(
+                "get_drawing_info", {"document": "SomeDrawing"}
+            ),
+            "pdf": await session.call_tool(
+                "capture_drawing", {"document": "SomeDrawing"}
+            ),
+        }
+
+    result = run(harness.port, home, body)
+    info = _payload(result["info"])
+    assert info["drawing"]["product_type"] == "FusionDrawingProductType"
+
+    pdf = result["pdf"]
+    assert not pdf.isError, pdf.content
+    resource = pdf.content[0]
+    assert resource.type == "resource"
+    assert resource.resource.mimeType == "application/pdf"
+    assert resource.resource.blob
 
 
 def test_document_selector_is_plumbed_through(live):

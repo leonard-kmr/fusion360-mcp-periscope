@@ -152,7 +152,7 @@ def test_both_new_tools_round_trip_through_real_stdio_mcp(sprint2_bridge, tmp_pa
     assert data["geometry"]["root_bounds"]["extents"]["z"]["value"] == pytest.approx(71.065)
 
 
-def test_all_shipped_versions_are_1_1_0():
+def test_all_shipped_versions_agree() -> None:
     import periscope_extract
     import periscope_mcp
     from periscope_bridge import __version__ as bridge_version
@@ -168,4 +168,4 @@ def test_all_shipped_versions_are_1_1_0():
         bridge_version,
         addin.__version__,
         manifest["version"],
-    } == {"1.1.0"}
+    } == {"1.3.0"}

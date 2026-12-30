@@ -15,11 +15,13 @@ it is answered live.
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
 import urllib.error
 import urllib.request
+from types import SimpleNamespace
 
 import pytest
 
@@ -60,6 +62,7 @@ class Harness:
             adsk_fusion=None,
             app=self.app,
             version_info={"addin_version": "test", "fusion_version": self.app.version},
+            extractor_path=os.path.join(ROOT, "extractor"),
         )
         self.marshaller = marshal.Marshaller(
             _FakeAdskCore(), self.app, self.ops.registry(), timeout_s=timeout_s
@@ -228,13 +231,36 @@ def test_unknown_document_is_not_found_not_a_crash(bridge):
     assert "PeriscopeTest v3" in payload["error"]["message"]
 
 
-def test_every_route_answers(bridge):
+def test_every_route_answers(bridge: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Give the body-scoped endpoint a real lookup in this harness too.
+    body = SimpleNamespace(
+        name="Block", entityToken="block", objectType="adsk::fusion::BRepBody",
+        parentComponent=bridge.design.rootComponent, assemblyContext=None,
+        isValid=True, faces=fakefusion.Collection(),
+    )
+    monkeypatch.setattr(
+        bridge.design, "findEntityByToken", lambda token: [body] if token == "block" else [],
+        raising=False,
+    )
     # /measure deliberately has required token arguments; its valid-data path
     # is exercised in the Sprint 2 integration tests.
-    for route in sorted(set(ops.ROUTES) - {"/measure"}):
-        status, payload = fetch(bridge, route, timeout=20)
+    for route in sorted(set(ops.ROUTES) - {"/measure", "/drawing", "/drawing_pdf"}):
+        path = route + "?body_token=block" if route == "/body_topology" else route
+        status, payload = fetch(bridge, path, timeout=20)
         assert status == 200, "{0} returned {1}: {2}".format(route, status, payload)
         assert payload["ok"] is True
+
+
+def test_named_drawing_metadata_and_pdf_round_trip(bridge):
+    status, payload = fetch(bridge, "/drawing?document=SomeDrawing")
+    assert status == 200
+    assert payload["data"]["document"] == "SomeDrawing"
+    assert payload["data"]["pdf_capture"]["supported"] is True
+
+    status, payload = fetch(bridge, "/drawing_pdf?document=SomeDrawing")
+    assert status == 200
+    assert payload["data"]["saved"] is True
+    assert payload["data"]["pdf_base64"]
 
 
 def test_measure_without_required_tokens_is_a_clean_bad_request(bridge):
@@ -291,6 +317,40 @@ def test_the_bridge_recovers_after_the_block_clears():
 
 
 # -- lifecycle ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("cached", ["cold", "other_drive", "nested", "no_file", "same"])
+def test_extractor_override_selects_only_the_requested_package(cached: str) -> None:
+    """Simulate a clean or stale embedded interpreter without touching the test runner."""
+    scenario = """
+import os
+import sys
+from types import ModuleType
+
+root, cached = sys.argv[1:]
+sys.path.insert(0, os.path.join(root, "addin", "Periscope"))
+from periscope_bridge.ops import Ops
+
+override = os.path.join(root, "extractor")
+expected = os.path.join(override, "periscope_extract", "__init__.py")
+prior = ModuleType("periscope_extract")
+if cached != "cold":
+    if cached == "other_drive":
+        drive = "Y:" if os.path.splitdrive(root)[0].upper() == "Z:" else "Z:"
+        prior.__file__ = drive + "/old/periscope_extract/__init__.py"
+    elif cached == "nested":
+        prior.__file__ = os.path.join(override, "old", "periscope_extract", "__init__.py")
+    elif cached == "same":
+        prior.__file__ = expected
+    sys.modules[prior.__name__] = prior
+    sys.modules["periscope_extract.old"] = ModuleType("old")
+
+bridge = Ops(None, None, None, {}, extractor_path=override)
+assert os.path.samefile(bridge._extract.__file__, expected)
+assert (bridge._extract is prior) == (cached == "same")
+assert ("periscope_extract.old" in sys.modules) == (cached == "same")
+"""
+    subprocess.run([sys.executable, "-I", "-c", scenario, ROOT, cached], check=True)
 
 
 def test_stop_then_start_does_not_leak_the_port():

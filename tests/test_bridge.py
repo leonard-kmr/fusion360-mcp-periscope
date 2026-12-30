@@ -15,6 +15,7 @@ it is answered live.
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -316,6 +317,40 @@ def test_the_bridge_recovers_after_the_block_clears():
 
 
 # -- lifecycle ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("cached", ["cold", "other_drive", "nested", "no_file", "same"])
+def test_extractor_override_selects_only_the_requested_package(cached: str) -> None:
+    """Simulate a clean or stale embedded interpreter without touching the test runner."""
+    scenario = """
+import os
+import sys
+from types import ModuleType
+
+root, cached = sys.argv[1:]
+sys.path.insert(0, os.path.join(root, "addin", "Periscope"))
+from periscope_bridge.ops import Ops
+
+override = os.path.join(root, "extractor")
+expected = os.path.join(override, "periscope_extract", "__init__.py")
+prior = ModuleType("periscope_extract")
+if cached != "cold":
+    if cached == "other_drive":
+        drive = "Y:" if os.path.splitdrive(root)[0].upper() == "Z:" else "Z:"
+        prior.__file__ = drive + "/old/periscope_extract/__init__.py"
+    elif cached == "nested":
+        prior.__file__ = os.path.join(override, "old", "periscope_extract", "__init__.py")
+    elif cached == "same":
+        prior.__file__ = expected
+    sys.modules[prior.__name__] = prior
+    sys.modules["periscope_extract.old"] = ModuleType("old")
+
+bridge = Ops(None, None, None, {}, extractor_path=override)
+assert os.path.samefile(bridge._extract.__file__, expected)
+assert (bridge._extract is prior) == (cached == "same")
+assert ("periscope_extract.old" in sys.modules) == (cached == "same")
+"""
+    subprocess.run([sys.executable, "-I", "-c", scenario, ROOT, cached], check=True)
 
 
 def test_stop_then_start_does_not_leak_the_port():

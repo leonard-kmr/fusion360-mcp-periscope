@@ -98,18 +98,33 @@ def resolve_drawing(
     )
 
 
+def _named_documents(app: Any) -> list[tuple[str, Any]] | None:
+    """Only a complete enumeration can establish uniqueness for a named read."""
+    collector = safe.Collector()
+    documents = safe.get(app, "documents", collector=collector)
+    count = safe.count_of(documents, collector)
+    if collector.warnings or count is None or not 0 <= count <= safe.MAX_LIST:
+        return None
+    available = []
+    for document in safe.iterate(documents, collector, "Application.documents"):
+        name = safe.get(document, "name", collector=collector)
+        if not isinstance(name, str) or not name.strip():
+            return None
+        available.append((name, document))
+    if collector.warnings or len(available) != count:
+        return None
+    return available
+
+
 def _find_document(app: Any, wanted: str) -> tuple[Any | None, str]:
-    documents = safe.get(app, "documents")
-    names = []
-    exact = []
-    partial = []
-    for document in safe.iterate(documents, where="Application.documents"):
-        name = safe.get_str(document, "name") or ""
-        names.append(name)
-        if name == wanted:
-            exact.append(document)
-        if wanted.lower() in name.lower():
-            partial.append((name, document))
+    available = _named_documents(app)
+    if available is None:
+        return None, (
+            "Cannot verify a unique document because Fusion could not list all open names. "
+            "Retry or omit document to inspect the active one."
+        )
+    names = [name for name, _ in available]
+    exact = [document for name, document in available if name == wanted]
     if len(exact) > 1:
         return None, (
             f"Multiple open documents are named '{wanted}'. "
@@ -117,6 +132,7 @@ def _find_document(app: Any, wanted: str) -> tuple[Any | None, str]:
         )
     if exact:
         return exact[0], "exact name match"
+    partial = [(name, document) for name, document in available if wanted.lower() in name.lower()]
     if len(partial) == 1:
         return partial[0][1], "matched '{0}'".format(partial[0][0])
     if len(partial) > 1:

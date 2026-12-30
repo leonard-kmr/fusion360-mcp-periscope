@@ -55,27 +55,31 @@ class Ops:
 
     # -- extractor loading -------------------------------------------------
 
-    def _load_extractor(self):
-        # A configured extractor_path lets a developer point the installed
-        # add-in at the working tree, so extractor edits need no reinstall and
-        # no Fusion restart. The installer never writes this key.
-        if self._extractor_path and os.path.isdir(self._extractor_path):
-            if self._extractor_path in sys.path:
-                sys.path.remove(self._extractor_path)
-            sys.path.insert(0, self._extractor_path)
-            LOG.info("extractor path override: %s", self._extractor_path)
-            loaded = sys.modules.get(_RELOADABLE_PREFIX)
-            loaded_file = os.path.abspath(getattr(loaded, "__file__", "") or "")
-            wanted_root = os.path.abspath(self._extractor_path)
-            if loaded_file and os.path.commonpath([loaded_file, wanted_root]) != wanted_root:
-                # A prior add-in instance may have left the installed mirror in
-                # sys.modules. An explicit override must actually override it.
-                for name in list(sys.modules):
-                    if name == _RELOADABLE_PREFIX or name.startswith(
-                        _RELOADABLE_PREFIX + "."
-                    ):
-                        sys.modules.pop(name, None)
+    def _select_extractor_directory(self, directory: str) -> None:
+        """Prefer the development clone even when Fusion is on another drive."""
+        if directory in sys.path:
+            sys.path.remove(directory)
+        sys.path.insert(0, directory)
+        LOG.info("extractor path override: %s", directory)
+        loaded = sys.modules.get(_RELOADABLE_PREFIX)
+        if loaded is None:
+            return
+        # A common ancestor would also accept a nested stale copy. Compare
+        # package directories directly, including on different Windows drives.
+        loaded_file = getattr(loaded, "__file__", None)
+        expected = os.path.realpath(os.path.join(directory, _RELOADABLE_PREFIX))
+        if loaded_file:
+            actual = os.path.dirname(os.path.realpath(loaded_file))
+            if os.path.normcase(actual) == os.path.normcase(expected):
+                return
+        for name in list(sys.modules):
+            if name == _RELOADABLE_PREFIX or name.startswith(_RELOADABLE_PREFIX + "."):
+                sys.modules.pop(name, None)
+
+    def _load_extractor(self) -> None:
         try:
+            if self._extractor_path and os.path.isdir(self._extractor_path):
+                self._select_extractor_directory(self._extractor_path)
             import periscope_extract  # noqa: PLC0415 - deliberately late
 
             self._extract = periscope_extract

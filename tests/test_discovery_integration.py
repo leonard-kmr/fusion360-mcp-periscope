@@ -146,6 +146,36 @@ def test_duplicate_names_do_not_choose_a_different_tab(discovery_bridge: Harness
     assert fetch(discovery_bridge, "/bodies")[1]["data"]["total"] == 1
 
 
+@pytest.mark.parametrize("failure", ["slot", "name", "count", "null", "too_many"])
+def test_unreadable_documents_cannot_hide_a_duplicate(
+    discovery_bridge: Harness, failure: str
+) -> None:
+    class UnreliableDocuments(fakefusion.Collection):
+        @property
+        def count(self) -> int:
+            if failure == "count":
+                raise RuntimeError("unreadable count")
+            return 5000 if failure == "too_many" else 2
+
+        def item(self, index: int) -> object:
+            if index == 0:
+                if failure == "slot":
+                    raise RuntimeError("stale tab")
+                if failure == "null":
+                    return None
+                if failure == "name":
+                    return SimpleNamespace(name=None)
+            return super().item(index)
+
+    app = discovery_bridge.app
+    active = app.activeDocument
+    app.documents = UnreliableDocuments([active, active])
+    for endpoint in ("/bodies", "/drawing_pdf"):
+        status, response = fetch(discovery_bridge, endpoint + "?document=PeriscopeTest")
+        assert status == 404 and "Cannot verify" in response["error"]["message"]
+    assert fetch(discovery_bridge, "/bodies")[0] == 200
+
+
 def test_verification_filenames_exclude_query_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "install"))
     import verify

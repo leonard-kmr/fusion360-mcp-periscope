@@ -10,7 +10,7 @@ Use `fusion_health` and `get_session_info` to identify the active tab and units.
 ## From no selection to a measurement
 
 1. Call `get_bodies` even if `get_assembly_tree` reports zero occurrences. Use `scope="root"` to restrict the search. Include hidden bodies. Disambiguate names by owner and occurrence path, then use the returned body token.
-2. Follow `next_offset` verbatim as `offset` until null for both discovery tools. Keep the filters fixed. An empty page may have a continuation. Read warnings and inline failures. Restart if the document, revision or timeline changes.
+2. Follow `next_offset` verbatim as `offset` until null for both discovery tools. Keep the filters fixed. An empty page may have a continuation. On the final page, `coverage.reason="prior_pages"` means earlier pages also contributed. Check every page for warnings and inline failures. Restart if the document, revision or timeline changes.
 3. For evaluated extents, send at most 32 body tokens at a time to `get_geometry_context(precision="precise")`. Check resolved, failed and incomplete counts. For clearances use `measure(kind="minimum_distance")`. A zero minimum alone cannot distinguish contact from overlap.
 4. Use `get_body_topology(body_token=..., kind="faces", geometry_type="cylinder")` for axes and radii, then `geometry_type="plane"` for datum points and normals. Filter `kind="edges"` by `circle` or `arc` for rim centres. Compare coordinates only within a common frame. Count distinct axes, since two rims or several faces can represent one bore.
 5. For pitch, choose corresponding rims on the same side and use `measure(kind="center_distance")`. This is a 3D centre distance. Verify the centres lie at the same depth before calling it in-plane pitch.

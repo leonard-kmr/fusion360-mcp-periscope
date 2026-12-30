@@ -3,6 +3,7 @@
 import base64
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -109,3 +110,64 @@ def test_pdf_capture_refuses_an_oversized_embedding(monkeypatch: pytest.MonkeyPa
         assert "pdf_base64" not in payload
     finally:
         app.shutdown()
+
+
+@pytest.mark.parametrize("failure", ["style", "viewer", "ignored"])
+def test_drawing_never_exports_with_the_viewer_enabled(
+    monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    class Options:
+        openPDF = True
+
+        def __setattr__(self, field: str, value: object) -> None:
+            if field == "openPDF" and failure == "ignored":
+                return
+            if field == "openPDF" and failure == "viewer":
+                raise RuntimeError("viewer unavailable")
+            if field == "useLineWeights" and failure == "style":
+                raise RuntimeError("style unavailable")
+            super().__setattr__(field, value)
+
+    def create_options(filename: str) -> Options:
+        options = Options()
+        options.filename = filename
+        return options
+
+    app, _, drawing = _scenario()
+    try:
+        manager = drawing.exportManager
+        monkeypatch.setattr(manager, "createPDFExportOptions", create_options)
+        result = extract.capture_drawing_pdf(drawing)
+        assert result["warnings"]
+        if failure == "style":
+            assert result["saved"] and manager.executed[0].openPDF is False
+        else:
+            assert result["saved"] is False and manager.executed == []
+    finally:
+        app.shutdown()
+
+
+def test_verifier_preserves_diagnostics_after_failed_pdf_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.syspath_prepend(os.path.join(ROOT, "install"))
+    import verify
+    from test_bridge import Harness, TOKEN
+
+    harness = Harness()
+    try:
+        for document in harness.app.documents:
+            document.isActive = document.drawing is not None
+            if document.drawing:
+                document.drawing.exportManager.execute = lambda options: False
+        monkeypatch.setenv("PERISCOPE_HOME", str(tmp_path))
+        monkeypatch.setenv("PERISCOPE_PORT", str(harness.port))
+        monkeypatch.setenv("PERISCOPE_TOKEN", TOKEN)
+        monkeypatch.setattr(verify, "_RESULTS", [])
+        output = tmp_path / "new"
+        assert verify.main(["--save", str(output)]) == 1
+        assert (output / "session.json").exists()
+        assert (output / "drawing_pdf_error.json").exists()
+        assert not (output / "drawing.pdf").exists()
+    finally:
+        harness.close()

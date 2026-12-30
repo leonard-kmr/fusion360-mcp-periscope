@@ -123,10 +123,18 @@ def capture_drawing_pdf(
     # Drawing. All-sheets is Fusion's documented default, so no preview enum or
     # active-sheet state is required.
     try:
-        options.useLineWeights = True
         options.openPDF = False
-    except Exception as exc:  # noqa: BLE001 - Fusion proxy boundary
-        collector.warn("PDFExportOptions", exc)
+        if options.openPDF is not False:
+            raise RuntimeError("The PDF viewer setting did not take effect.")
+    except Exception as exc:  # A viewer would interrupt the user's desktop.
+        collector.warn("PDFExportOptions.openPDF", exc)
+        result.update(saved=False, error="Could not disable the PDF viewer. Export skipped.")
+        _finish(result, path, temporary, collector)
+        return safe.prune(result)
+    try:
+        options.useLineWeights = True
+    except Exception as exc:  # Optional styling must not affect viewer suppression.
+        collector.warn("PDFExportOptions.useLineWeights", exc)
 
     ok = safe.call(
         export_manager,

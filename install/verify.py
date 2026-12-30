@@ -143,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if data.get("has_drawing"):
         saved = {}
+        if args.save:
+            os.makedirs(args.save, exist_ok=True)
         for path, validate in (
             ("/session", lambda d: "documents" in d and "drawing" in d),
             ("/drawing", lambda d: d.get("pdf_capture", {}).get("supported") is True),
@@ -172,11 +174,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             saved["/drawing_pdf"] = response
             if args.save:
-                os.makedirs(args.save, exist_ok=True)
                 with open(os.path.join(args.save, "drawing.pdf"), "wb") as fh:
                     fh.write(pdf)
         else:
             record(FAIL, "/drawing_pdf", json.dumps(response.get("error", response))[:250])
+            saved["/drawing_pdf_error"] = response
 
         drawing_data = saved.get("/drawing", {}).get("data", {})
         print("\nWhat the released Drawing API exposes:")
